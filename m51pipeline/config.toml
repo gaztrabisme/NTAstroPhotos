@@ -1,0 +1,187 @@
+# M51 Pipeline — Half 1 keystone config.
+# A parameter sweep is a one-line diff here. Nothing below is hard-coded in modules.
+# Parsed with Python 3.11 stdlib `tomllib` — no toml dependency.
+
+[paths]
+data_root   = "/Users/GaryT/Documents/Work/USAC/NTAstroPhotos/Data"
+output_root = "/Users/GaryT/Documents/Work/USAC/NTAstroPhotos/output"
+# Lights live in data_root/*.fit ; darks in "dark files/" ; flats in "flat files/".
+
+[pedestal]
+value = 504            # synthetic bias floor (ADU), measured from master dark median.
+
+[filters]
+lights        = ["Lum", "Red", "Green", "Blue", "Halpha"]
+exclude_flats = ["Oiii-P", "SII", "V-P"]   # other programs' flats — never feed to a light channel.
+
+[darks]
+use_for = ["Halpha"]   # only Halpha (300s) has matched darks; LRGB (180s) get NO dark.
+exptime = 300
+
+[cosmetic]                                  # LOAD-BEARING: undithered data => fixed hot pixels
+# dark_k=50 => thresh ~578 ADU (master-dark median 504, mad_std 1.48): flags the ~0.2%
+# genuinely-warm/hot population without sweeping the marginal 515-540 tail. frame_sigma
+# is the workhorse (per-frame, catches stationary hot pixels in every sub); dark-map is
+# insurance for hot-pixels-on-structure. Measured 2026-06-03 from the real master dark.
+dark_k       = 50.0                         # hot if master_dark > median + dark_k * mad_std
+frame_sigma  = 3.5                          # hot if |img - median3| > frame_sigma * mad_std(resid)
+median_size  = 3
+known_coords = [[583, 2597], [856, 2789], [70, 2016], [895, 1796], [1915, 867]]  # acceptance anchors
+
+[register]
+method           = "phase_corr"   # validated FFT translation; data is pure-translation, undithered
+ref              = "best_quality"  # reference frame = highest sidecar Quality (fallback: first)
+halpha_fallback  = "none"          # "astroalign" to enable lazy star-match fallback for Halpha only
+
+# Per-channel rejection BAND: low-N channels (Blue 9, Green 10) use percentile clipping;
+# higher-N (Lum 11, Red 15, Halpha 15) use hand-rolled winsorized sigma (NOT astropy sigma_clip).
+[integrate.Lum]
+algo = "winsor"
+kl = 4.0
+kh = 3.0
+[integrate.Red]
+algo = "winsor"
+kl = 4.0
+kh = 3.0
+[integrate.Halpha]
+algo = "winsor"
+kl = 4.0
+kh = 3.0
+[integrate.Green]
+algo = "percentile"
+plow = 10
+phigh = 90
+[integrate.Blue]
+algo = "percentile"
+plow = 10
+phigh = 90
+
+[weighting]
+enabled           = true
+mode              = "inv_variance"   # w = 1 / sigma_background^2
+use_quality_prior = true             # multiply by sidecar Quality when present
+sharpness_penalty = false
+
+[binning]
+factor = 2          # further 2x bin (data already XBINNING=2): 3124x2088 -> 1562x1044
+apply  = "post"     # "post" (after registration, recommended) | "pre" — A/B knob
+
+[localnorm]
+enabled = false     # single-session per channel (LRGB=05-14, Ha=05-19) => default off
+
+[cull]              # catastrophic frames only (0-2 per channel, by sidecar Quality)
+Lum = []
+Red = []
+Green = []
+Blue = []
+Halpha = []
+
+[superlum]
+channels = ["Lum", "Red", "Green", "Blue"]   # Halpha EXCLUDED (galaxy desaturation/core blowout)
+
+[preview]
+stretch   = "asinh"
+sigma     = 2.8
+thumb_max = 1024
+
+# ===========================================================================
+# Half 2 — Aesthetic color image. Every knob lives here; a tuning sweep is a
+# one-line diff. Phase A (crop..hacontinuum) is linear-domain + metric-gated;
+# Phase B (stretch..finish) is aesthetic + human-gated via the pairwise logger.
+# ===========================================================================
+
+[half2.crop]
+mode = "auto"          # "auto" = detect the registration 0-fill ring | "bbox"
+bbox = [0, 0, 0, 0]    # [y0, y1, x0, x1], used only when mode="bbox"
+pad  = 8               # extra margin (px) trimmed inside the detected ring
+
+[half2.gradient]
+enabled       = true
+degree        = 2      # polynomial order; low to protect M51's faint tidal tails
+n_samples     = 256    # background sample tiles across the field
+galaxy_mask_r = 420    # px radius around frame center excluded from bg samples
+smoothness    = 0.7    # 0..1, higher = gentler model (less risk of eating tails)
+
+[half2.platesolve]
+enabled      = true
+scale_arcsec = 0.78    # nominal "/px at 2x bin (0.388 native x2); solver sweeps +-12% (true ~0.74)
+search_radius_deg = 0.3
+n_peaks      = 400     # detected sources fed to the geometric solve
+solve_mag_limit = 17.5 # dense gaia_source down to this G mag — star-poor field needs the depth
+solve_cache  = "cache/gaia_solve.fits"   # dense gaia_source for the geometric solve
+cache        = "cache/gaia_gspc.fits"    # sparse gspc (JKC mags) for colour calibration
+
+[half2.colorcal]
+method     = "gaia_wb"          # Gaia-color white balance (NOT full passband SPCC — unknown filters)
+mag_range  = [9.0, 16.0]        # Gaia synthetic-photometry valid band
+sigma_clip = 2.5
+min_snr    = 30.0
+white_ref  = [1.0, 1.0, 1.0]    # post-WB target ratio (face-on spiral galaxy reference)
+
+[half2.color]
+scnr          = 0.9             # green-cast removal strength (0..1), average-neutral SCNR
+chroma_sigma  = 2.0            # gaussian blur sigma on a*/b* (chroma denoise; L* untouched)
+balance       = "auto"          # "auto" = measure bright-galaxy ratios -> neutral core | [r,g,b] override
+balance_pct   = 99.5            # percentile used to measure the bright-galaxy level for auto balance
+balance_blue  = 1.1            # extra blue gain on top of neutral (arm 'coolness' — aesthetic)
+balance_neutralize = true       # re-zero the sky after balancing so the background stays neutral black
+chroma_post   = 7.0             # heavy post-combine chroma blur (kills colour speckle; lets saturation be bold)
+
+[half2.hacontinuum]
+k        = "auto"              # "auto" = skewness-minimizing scalar | float (Ha = Ha - k*R)
+k_bounds = [0.05, 1.5]        # search bounds for auto-k
+
+[half2.stretch]
+black_pct = 76    # black point ~ neutralised sky -> dark bg, galaxy revealed (raise to deepen
+                    # the sky / sink the faint red Red-depth halo, lower to pull out faint arms)
+white_pct = 99.7    # input white point (percentile)
+
+[half2.stretch.superL]
+D  = 1.2     # GHS stretch intensity
+b  = -1.5    # GHS local stretch (negative = protect highlights/star cores)
+SP = 0.08    # symmetry point (where the stretch is centered), in [0,1] of the data
+LP = 0.0     # shadow protection point
+HP = 1.0     # highlight protection point
+
+[half2.stretch.rgb]
+D  = 1.0
+b  = -1.0
+SP = 0.08
+LP = 0.0
+HP = 1.0
+
+[half2.lrgb]
+L_weight          = 0.78     # blend of super-L into L* (lower = let RGB colour through, less B&W)
+saturation        = 2.3      # chrominance boost in Lab before recombine (bold; chroma_post cleans it)
+mask_protect_core = true     # lightness mask spares the bright core/stars from over-sat
+
+[half2.hablend]
+recipe          = "custom"   # subtle=0.4 | bold=0.7 | dramatic=0.9 | custom (use the w knob below)
+into            = ["Red"]    # channels receiving pureHa; "Lum" discouraged for galaxies
+w               = 0.6        # weight of pureHa into Red via max(R, w*pureHa)
+w_lum           = 0.0        # optional knot-masked touch into luminance (default off)
+magenta_control = true       # clamp magenta star halos left by the blend
+
+[half2.finish]
+saturation     = 1.3         # final masked saturation
+sky_chroma_lo  = 0.05        # luminance below this -> sky forced neutral (kills blue/red noise mottle)
+sky_chroma_hi  = 0.18        # luminance above this -> full colour kept (galaxy)
+local_contrast = 0.9         # CLAHE-like local contrast strength (0 = off); sharpens structure
+hero_crop      = "auto"      # "auto" = frame the galaxy pair | "none" | [y0,y1,x0,x1]
+hero_pad       = 0.05        # fractional margin around the detected pair
+export         = ["tiff16", "png8"]
+
+[half2.ai]                    # Phase D — optional AI tail. NEVER a runtime dependency: if the box
+                              # is unreachable or an op is "none", the render falls back to owned
+                              # data (stages/ai_tail.py graceful skip). See m51pipeline/ai/SPIKE.md.
+enabled       = false         # master switch; false => render is byte-identical to the owned hero
+decon         = "none"        # "none" | "graxpert"  (deconv-obj on LINEAR super-L, runs FIRST)
+denoise       = "none"        # "none" | "graxpert"  (denoising on LINEAR super-L, runs AFTER decon)
+star_removal  = "none"        # "none" | "starnet"   (A/B candidate on the STRETCHED hero only)
+# Remote env (built on the box: `docker build -t m51-ai:cpu-2.5.1 m51pipeline/ai`). All CPU —
+# the spike found nothing uses the GPU (onnxruntime CUDA EP needs CUDA 12; box is CUDA 13).
+image         = "m51-ai:cpu-2.5.1"
+hosts         = ["bppc@192.168.2.42", "bppc@100.106.185.34"]   # LAN first, then Tailscale
+gpu_host      = "bppc@100.106.185.34"                          # fallback if `hosts` is empty
+remote_dir    = "/home/bppc/projects/USAC/m51-ai/io"           # docker -v needs an ABSOLUTE path
+cache_dir     = "/home/bppc/projects/USAC/m51-ai/cache/GraXpert"  # GraXpert model cache (paid once)

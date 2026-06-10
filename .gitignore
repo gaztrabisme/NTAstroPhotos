@@ -1,0 +1,18 @@
+# --- Raw data (read-only, ~2.2 GB, never commit) ---
+Data/
+
+# --- Generated products (~4.8 GB, regenerable from code + Data) ---
+output/
+
+# --- Python env / caches ---
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+.ruff_cache/
+
+# --- macOS ---
+.DS_Store
+
+# --- Local Claude session state (transient locks, self-referential symlink) ---
+.claude/
